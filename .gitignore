@@ -1,0 +1,24 @@
+# ---- build output ----
+dist/
+out/
+bin/
+obj/
+*.zip
+*.user
+.vs/
+
+# ---- never commit: PCL itself / decompiled output / test copies ----
+# (this repository ships the patcher source only; no PCL files are distributed)
+Plain Craft Launcher 2*.exe
+rls*.exe
+2.99*.exe
+*.patched.exe
+PCL/
+
+# ---- misc ----
+*.log
+Thumbs.db
+
+# ---- local-only release helpers (never public) ----
+publish.ps1
+publish.cmd

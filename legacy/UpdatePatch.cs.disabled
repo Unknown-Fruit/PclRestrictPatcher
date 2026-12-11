@@ -1,0 +1,165 @@
+// ============================================================================
+// DISABLED (removed from the build in v1.5; kept as an archive in case it is needed again)
+//
+// Reason: the maintainer completed PCL sponsorship verification (HasUpdatePermission is true), so
+//       blocking the update check is no longer wanted. Keeping IsLauncherNewest() alone would also
+//       make the button always report "already the newest", which contradicts letting updates work.
+//
+// To restore: rename this file back to PclRestrictPatcher/UpdatePatch.cs and
+//           re-wire it in Program.cs (call UpdatePatch.Apply from Patch(...)).
+// ============================================================================
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+namespace PclPatch
+{
+    /// <summary>
+    /// The "disable updater" patch group (patch-disable-upd).
+    ///
+    /// PCL 2.99.1.1 reworked its update pipeline: updated packages are ECDSA-signed, a failed incremental
+    /// patch falls back to the full package, and the notes state that a modified PCL cannot update.
+    /// A patched copy therefore never updates successfully: it only nags or fails.
+    ///
+    /// Two minimal edits:
+    ///   1. PageSetupSystem.IsLauncherNewest() returns a constant true ("already the newest"),
+    ///      which feeds the update button, the crash-analyzer hint, the about-page badge and logging;
+    ///   2. ModSecret.UpdateCheckByButton() only shows a hint: no network request, no update flow.
+    ///
+    /// PCL then never checks for updates, never prompts, and never overwrites itself with a patch package.
+    /// </summary>
+    internal static class UpdatePatch
+    {
+        private const string HintText = "Update check disabled by PclRestrictPatcher";
+
+        public static int Apply(ModuleDefinition module, Action<string> log)
+        {
+            int done = 0;
+            if (ForceNewest(module, log)) done++;
+            if (NeutralizeUpdateButton(module, log)) done++;
+            return done;
+        }
+
+        // 1) IsLauncherNewest() -> (bool?)true
+        private static bool ForceNewest(ModuleDefinition module, Action<string> log)
+        {
+            var type = module.GetType("PCL.PageSetupSystem");
+            var method = type == null
+                ? null
+                : type.Methods.FirstOrDefault(m => m.Name == "IsLauncherNewest" && m.Parameters.Count == 0 && m.HasBody);
+            if (method == null)
+            {
+                log("[skip] PageSetupSystem.IsLauncherNewest() not found; disable-update skipped");
+                return false;
+            }
+
+            // idempotent: skip when the body is already ldc.i4.1 / newobj Nullable<bool> / ret
+            var body = method.Body;
+            var ins = body.Instructions;
+            if (ins.Count == 3 && ins[0].OpCode == OpCodes.Ldc_I4_1 &&
+                ins[1].OpCode == OpCodes.Newobj && ins[2].OpCode == OpCodes.Ret)
+            {
+                return false;
+            }
+
+            // only touch the overload that returns bool?
+            if (method.ReturnType.FullName != "System.Nullable`1<System.Boolean>")
+            {
+                log("[skip] IsLauncherNewest does not return bool?; disable-update skipped");
+                return false;
+            }
+
+            var ctor = module.ImportReference(typeof(Nullable<bool>).GetConstructor(new[] { typeof(bool) }));
+            body.Instructions.Clear();
+            body.Variables.Clear();
+            body.ExceptionHandlers.Clear();
+            body.InitLocals = false;
+
+            var il = body.GetILProcessor();
+            il.Append(Instruction.Create(OpCodes.Ldc_I4_1));
+            il.Append(Instruction.Create(OpCodes.Newobj, ctor));
+            il.Append(Instruction.Create(OpCodes.Ret));
+
+            Console.WriteLine("  [patched] PCL.PageSetupSystem.IsLauncherNewest(): constant true");
+            return true;
+        }
+
+        // 2) UpdateCheckByButton() -> hint only
+        private static bool NeutralizeUpdateButton(ModuleDefinition module, Action<string> log)
+        {
+            var type = module.GetType("PCL.ModSecret");
+            var method = type == null
+                ? null
+                : type.Methods.FirstOrDefault(m => m.Name == "UpdateCheckByButton" && m.Parameters.Count == 0 && m.HasBody);
+            if (method == null)
+            {
+                log("[skip] ModSecret.UpdateCheckByButton() not found; button patch skipped");
+                return false;
+            }
+
+            var body = method.Body;
+            // skip when the body already is the hint-only form
+            bool already = body.Instructions.Count <= 6 &&
+                           body.Instructions.Any(i => i.OpCode == OpCodes.Ldstr &&
+                                                      (i.Operand as string) == HintText);
+            if (already) return false;
+
+            var hint = FindHintRef(module);
+            if (hint == null)
+            {
+                log("[skip] ModMain.Hint reference not found; button patch skipped");
+                return false;
+            }
+
+            body.Instructions.Clear();
+            body.Variables.Clear();
+            body.ExceptionHandlers.Clear();
+            body.InitLocals = false;
+
+            var il = body.GetILProcessor();
+            il.Append(Instruction.Create(OpCodes.Ldstr, HintText));
+            il.Append(Instruction.Create(OpCodes.Ldc_I4_0));   // HintType.Blue
+            il.Append(Instruction.Create(OpCodes.Ldc_I4_0));   // Log = false
+            il.Append(Instruction.Create(OpCodes.Call, hint));
+            il.Append(Instruction.Create(OpCodes.Ret));
+
+            Console.WriteLine("  [patched] PCL.ModSecret.UpdateCheckByButton(): offline hint only");
+            return true;
+        }
+
+        private static MethodReference FindHintRef(ModuleDefinition module)
+        {
+            foreach (var t in module.Types.SelectMany(AllTypes))
+            {
+                foreach (var m in t.Methods)
+                {
+                    if (!m.HasBody) continue;
+                    foreach (var i in m.Body.Instructions)
+                    {
+                        if (i.OpCode != OpCodes.Call && i.OpCode != OpCodes.Callvirt) continue;
+                        var mr = i.Operand as MethodReference;
+                        if (mr == null || mr.Name != "Hint" || mr.Parameters.Count != 3) continue;
+                        var dt = mr.DeclaringType;
+                        var gi = dt as GenericInstanceType;
+                        if (gi != null) dt = gi.ElementType;
+                        if (dt.FullName == "PCL.ModMain" || dt.Name == "ModMain")
+                        {
+                            return module.ImportReference(mr);
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static IEnumerable<TypeDefinition> AllTypes(TypeDefinition t)
+        {
+            yield return t;
+            foreach (var n in t.NestedTypes)
+            foreach (var x in AllTypes(n))
+                yield return x;
+        }
+    }
+}
