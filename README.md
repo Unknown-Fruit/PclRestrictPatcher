@@ -51,6 +51,7 @@ same binary works for both versions.
 | 2.99.0.0 (Snapshot / Release) | 4 | entry patches find nothing, correctly skipped |
 | 2.99.0.1 (Release, build 415) | 7 | entry hiding present, restored |
 | 2.99.1.1 (Snapshot, build 420) | 4 | `RestrictMcDownload` removed and the entry hiding dropped, so entry patches correctly report 0 |
+| 2.99.2.0 (Snapshot build 422 / Release build 421) | 4 | same layout as 2.99.1.1; both builds patched and verified (JIT, ilverify, smoke launch) |
 
 The tool matches on IL patterns, not on fixed file offsets, so a re-signed/relinked build of the same version still works.
 Requires Windows with .NET Framework 4.8 (bundled with Windows 10/11).
